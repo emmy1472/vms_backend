@@ -23,7 +23,7 @@ export default function ForgotPassword() {
   return (
     <div className="pass-page">
       <div className="card" style={{ width: "min(420px,100%)", padding: 28 }}>
-        <div className="row" style={{ marginBottom: 18 }}><img src="/logo.png" alt="" width={34} /><b>NETCO VMS</b></div>
+        <div className="row" style={{ marginBottom: 22, gap: 12 }}><img src="/logo.png" alt="" width={52} /><b style={{ fontSize: 22, fontWeight: 800, letterSpacing: ".02em" }}>NETCO VMS</b></div>
         {step === "done" ? (
           <div className="stack">
             <h2>Password reset</h2><p className="muted">You can sign in with your new password now.</p>
