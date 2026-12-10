@@ -1,62 +1,37 @@
-from django.db import models
+from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
+from django.db import models
+from django.utils import timezone
+
 from device.models import Device
 
-# Model to track access/attendance logs of employees and guests
+
 class AccessLog(models.Model):
-    # Choices for identifying the person type
-    PERSON_TYPE_CHOICES = (
-        ('employee', 'Employee'),
-        ('guest', 'Guest'),
-    )
+    """One visit through the gate: opened on check-in, closed (time_out set) on check-out."""
 
-    # Type of person (employee or guest)
-    person_type = models.CharField(max_length=10, choices=PERSON_TYPE_CHOICES)
+    class PersonType(models.TextChoices):
+        EMPLOYEE = "employee", "Employee"
+        GUEST = "guest", "Guest"
 
-    # ID of the employee or guest
-    person_id = models.PositiveIntegerField()
+    class Status(models.TextChoices):
+        IN = "in", "On site"
+        OUT = "out", "Left"
 
-    # Used to link either Guest or EmployeeProfile (Generic relation)
+    person_type = models.CharField(max_length=10, choices=PersonType.choices)
     content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
-    person = GenericForeignKey('content_type', 'person_id')
-
-    # Device used during check-in/out (nullable if none scanned)
-    device = models.ForeignKey(Device, max_length=100, null=True, blank=True, on_delete=models.SET_NULL)
-
-    # The security user who performed the scan
-    scanned_by = models.ForeignKey(
-        'vms_app.User',
-        on_delete=models.SET_NULL,
-        null=True,
-        limit_choices_to={'role': 'security'}
-    )
-
-    # Timestamp for when the person checked in
-    time_in = models.DateTimeField(auto_now_add=True)
-
-    # Timestamp for when the person checked out (nullable until logged out)
+    person_id = models.PositiveBigIntegerField()
+    person = GenericForeignKey("content_type", "person_id")
+    person_name = models.CharField(max_length=100)  # kept so logs stay readable if the person is deleted
+    device = models.ForeignKey(Device, null=True, blank=True, on_delete=models.SET_NULL)
+    scanned_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+    time_in = models.DateTimeField(default=timezone.now)
     time_out = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=3, choices=Status.choices, default=Status.IN)
 
-    # Status of the access: "in" or "out"
-    status = models.CharField(max_length=10, choices=(('in', 'In'), ('out', 'Out')))
+    class Meta:
+        ordering = ["-time_in"]
+        indexes = [models.Index(fields=["content_type", "person_id", "status"]), models.Index(fields=["time_in"])]
 
     def __str__(self):
-        """
-        String representation of the log entry,
-        showing the person and device (if available).
-        """
-        name = self.person_name or "Unknown"
-        device = self.device.serial_number if self.device else "No Device"
-        return f"{name} ({device})"
-
-    @property
-    def person_name(self):
-        """
-        Returns the string version of the person object,
-        assuming Guest and EmployeeProfile implement __str__ properly.
-        """
-        try:
-            return str(self.person)
-        except Exception:
-            return "Unknown"
+        return f"{self.person_name} {self.status} {self.time_in:%Y-%m-%d %H:%M}"

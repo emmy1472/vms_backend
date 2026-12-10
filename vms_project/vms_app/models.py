@@ -1,33 +1,28 @@
-from django.db import models
 from django.contrib.auth.models import AbstractUser
+from django.db import models
 
 
 class User(AbstractUser):
-    """
-    Custom User model extending Django's AbstractUser.
-    Includes roles and additional fields for VMS requirements.
-    """
+    """A person who can sign in: an admin, an employee (host) or a security officer."""
 
-    # Role-based access for different user types in the system
-    ROLE_CHOICES = (
-        ('admin', 'Admin'),
-        ('employee', 'Employee'),
-        ('security', 'Security'),
-    )
+    class Role(models.TextChoices):
+        ADMIN = "admin", "Admin"
+        EMPLOYEE = "employee", "Employee"
+        SECURITY = "security", "Security"
 
-    # Defines what kind of user this is (admin, employee, or security)
-    role = models.CharField(max_length=10, choices=ROLE_CHOICES, default='employee')
-
-    # Controls if the user account is active (login allowed)
-    is_active = models.BooleanField(default=True)
-
-    # Forces the user to change their password after first login or reset
+    role = models.CharField(max_length=10, choices=Role.choices, default=Role.EMPLOYEE)
+    email = models.EmailField(blank=True)
     must_change_password = models.BooleanField(default=True)
 
-    # Optional email field (you can enforce this at registration)
-    email = models.EmailField(null=True)
+    # Password reset: a 6-digit code that expires and locks after a few wrong tries.
+    reset_otp = models.CharField(max_length=6, blank=True)
+    reset_otp_expires = models.DateTimeField(null=True, blank=True)
+    reset_otp_attempts = models.PositiveSmallIntegerField(default=0)
 
-    # Stores OTP for password reset or verification flows
-    reset_otp = models.CharField(max_length=10, blank=True, null=True)
+    # Shared demo accounts can't change their password or be removed.
+    is_demo = models.BooleanField(default=False)
 
-    # __str__ is inherited from AbstractUser (usually returns the username)
+    @property
+    def display_name(self) -> str:
+        profile = getattr(self, "employeeprofile", None)
+        return (profile.full_name if profile else "") or self.get_full_name() or self.username

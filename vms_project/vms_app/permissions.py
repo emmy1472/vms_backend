@@ -1,47 +1,33 @@
-from rest_framework.permissions import BasePermission # type: ignore
+from rest_framework.permissions import BasePermission
+
+
+def _role(request) -> str | None:
+    return getattr(request.user, "role", None) if request.user and request.user.is_authenticated else None
+
 
 class IsAdmin(BasePermission):
     def has_permission(self, request, view):
-        return request.user.is_authenticated and request.user.role == 'admin'
+        return _role(request) == "admin"
 
 
 class IsEmployee(BasePermission):
     def has_permission(self, request, view):
-        return request.user.is_authenticated and request.user.role == 'employee'
+        return _role(request) == "employee"
 
 
 class IsSecurity(BasePermission):
     def has_permission(self, request, view):
-        return request.user.is_authenticated and getattr(request.user, "role", None) == "security"
+        return _role(request) == "security"
 
 
-class IsOwnerOrAdmin(BasePermission):
-    """
-    Allow access to the owner of the object or an admin.
-    """
-    def has_object_permission(self, request, view, obj):
-        return obj.user == request.user or request.user.role == 'admin'
-
-
-class IsEmployeeOrSecurityOrAdmin(BasePermission):
+class IsAdminOrSecurity(BasePermission):
     def has_permission(self, request, view):
-        return request.user and request.user.role in ["employee", "security", "admin"]
-    
+        return _role(request) in ("admin", "security")
+
 
 class IsAdminOrReadOnly(BasePermission):
-    def has_permission(self, request, view):
-        # Admin can do anything, employee can only read
-        if not request.user.is_authenticated:
-            return False
-        if getattr(request.user, "role", None) == "admin":
-            return True
-        if (
-            request.method in ["GET", "HEAD", "OPTIONS"]
-            and getattr(request.user, "role", None) == "employee"
-        ):
-            return True
-        return False
+    """Admins can write; any signed-in user can read."""
 
-class IsAdminOrEmployee(BasePermission):
     def has_permission(self, request, view):
-        return hasattr(request.user, 'role') and request.user.role in ['admin', 'employee']
+        role = _role(request)
+        return role == "admin" or (role is not None and request.method in ("GET", "HEAD", "OPTIONS"))

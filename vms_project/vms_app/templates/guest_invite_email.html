@@ -1,12 +1,15 @@
-<div style="text-align:center;">
-  <img src="{{ logo_url }}" alt="Logo" style="width:120px;"/>
-  <h2>You're Invited to {{ app_name }}</h2>
-  <p>
-    Dear {{ full_name }},<br>
-    You have been invited to visit {{ app_name }}.<br>
-    Below is your unique visit token:<br>
-    <strong>{{ token }}</strong><br>
-    Please find your visit token QR code attached.<br><br>
-    Thank you.
-  </p>
-</div>
+<!doctype html>
+<html><body style="margin:0;background:#f4f6f5;font-family:Arial,Helvetica,sans-serif;color:#13261d">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:28px 12px">
+<table role="presentation" width="520" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:14px;overflow:hidden">
+  <tr><td style="background:#006b3f;padding:20px 28px;color:#fff;font-size:15px;font-weight:bold">{{ app_name }}</td></tr>
+  <tr><td style="padding:28px">
+    <p style="font-size:20px;font-weight:bold;margin:0 0 10px">You're invited, {{ guest.full_name }}</p>
+    <p style="margin:0 0 18px;line-height:1.55">{{ host }} has invited you to visit on <b>{{ guest.visit_date|date:"l j F Y" }}</b>.<br>Purpose: {{ guest.purpose }}</p>
+    <p style="margin:0 0 6px;font-size:12px;color:#5b6b63;text-transform:uppercase;letter-spacing:.08em">Your access code</p>
+    <p style="margin:0 0 18px;font:bold 28px monospace;letter-spacing:.18em">{{ guest.token }}</p>
+    <p style="margin:0 0 22px;line-height:1.55">Show the attached QR code, or this code, to security at the gate. It's valid only on the day of your visit.</p>
+    <a href="{{ pass_url }}" style="display:inline-block;background:#006b3f;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:bold">Open your visitor pass</a>
+  </td></tr>
+</table></td></tr></table>
+</body></html>

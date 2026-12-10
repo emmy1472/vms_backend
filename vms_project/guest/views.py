@@ -1,212 +1,100 @@
-# Import serializers and models
-from .serializers import GuestSerializer
+from django.contrib.contenttypes.models import ContentType
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import mixins, status, viewsets
+from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
+
+from access_log.models import AccessLog
+from employee.models import EmployeeProfile
+from utils.notify import notify_guest
+
 from .models import Guest
-
-# Import permissions and REST framework utilities
-from rest_framework.permissions import IsAuthenticated # type: ignore # Restrict access to authenticated users
-from rest_framework import viewsets, status # type: ignore  # Base classes and HTTP status codes
-from rest_framework.exceptions import PermissionDenied # type: ignore  # Exception for unauthorized access
-from rest_framework.decorators import action # type: ignore # To create custom routes
-from rest_framework.response import Response # type: ignore # Standard response object for views
-from rest_framework.views import APIView  # type: ignore
-
-# Django and third-party utilities
-from django.db import transaction  # Ensure atomic DB operations
-import qrcode  # Generate QR code for guest access token
-from io import BytesIO  # In-memory file object for QR image
-from employee.models import EmployeeProfile  # To link guest to inviting employee
-from vms_app.permissions import IsAdmin, IsSecurity  # to restrict access to admin and security users
-import cloudinary.uploader # type: ignore # Upload files to Cloudinary
-from django.conf import settings  # Access project settings
-from django.core.mail import EmailMessage  # Send email
-from utils.sms import send_sms  # Custom utility to send SMS
+from .serializers import GuestSerializer, PublicPassSerializer
 
 
-from utils.email_sendgrid import send_email_sendgrid
+def mark_on_site(guests):
+    """Flag guests who are currently inside (an open access log) so their status reads 'on_site'."""
+    guests = list(guests)
+    ct = ContentType.objects.get_for_model(Guest)
+    inside = set(AccessLog.objects.filter(content_type=ct, status="in", person_id__in=[g.id for g in guests])
+                 .values_list("person_id", flat=True))
+    for g in guests:
+        g._on_site = g.id in inside
+    return guests
 
-# -----------------------------------------------------------------------------
-# ViewSet for managing Guest records
-# -----------------------------------------------------------------------------
 
-
-class GuestViewSet(viewsets.ModelViewSet):
+class GuestViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet):
     """
-    ViewSet for handling guest creation, listing, and QR code scanning.
-    - Employees can invite guests (create guest records)
-    - Security can view all guests
+    Employees invite guests and see their own invitations.
+    Admins and security see everyone's. Filters: ?scope=today|upcoming|past, ?q=search.
     """
 
     serializer_class = GuestSerializer
-    permission_classes = [IsAuthenticated]  # Only authenticated users can use this API
-
-    def perform_create(self, serializer):
-        """
-        Called automatically when a guest is created via POST /guests/
-        - Only employees are allowed to invite guests.
-        - A QR code is generated from the guest token.
-        - QR is uploaded to Cloudinary and email/SMS is sent to the guest.
-        """
-
-        if self.request.user.role != "employee":
-            raise PermissionDenied("Only employees can invite guests.")
-
-        with transaction.atomic():
-            invited_by = EmployeeProfile.objects.get(user=self.request.user)
-
-            guest = serializer.save(invited_by=invited_by)
-
-                # Generate QR code
-            qr_img = qrcode.make(str(guest.token))
-            buffer = BytesIO()
-            qr_img.save(buffer)
-            buffer.seek(0)
-
-            # Upload QR to Cloudinary
-            result = cloudinary.uploader.upload(
-                buffer,
-                folder="vms_app/guest_qr_codes",
-                public_id=f"guest_qr_{guest.token}",
-                overwrite=True,
-                resource_type="image",
-            )
-
-            guest.token_qr_code = result["secure_url"]
-            guest.save()
-
-            # Logo for email
-            logo_url = settings.APP_LOGO_URL
-
-            # ---------- EMAIL SECTION (SendGrid) ----------
-            if guest.email:
-                from django.template.loader import render_to_string
-
-                html_message = render_to_string(
-                    "guest_invite_email.html",
-                    {
-                        "full_name": guest.full_name,
-                        "app_name": "NETCO Visitor Management System",
-                        "logo_url": logo_url,
-                    },
-                )
-
-                # Prepare attachment (QR code)
-                attachment = {
-                    "content": buffer.getvalue(),
-                    "filename": f"{guest.token}.png",
-                    "type": "image/png",
-                }
-
-                status = send_email_sendgrid(
-                    subject="You're Invited to NETCO",
-                    html_content=html_message,
-                    to_email=guest.email,
-                    attachments=[attachment]
-                )
-
-                if not status:
-                    print("Failed to send email via SendGrid")
-
-                # Optional: Send SMS if guest provided a phone number
-                if guest.phone:
-                    try:
-                        sms_message = (
-                            f"Hello {guest.full_name}, you're invited to NETCO. "
-                            f"Your access token is: {guest.token}"
-                        )
-                        send_sms(guest.phone, sms_message)
-                    except Exception as e:
-                        # Log or print SMS failure (but continue)
-                        print(f"Failed to send SMS: {e}")
 
     def get_queryset(self):
-        """
-        Return guests based on user role:
-        - Employees see only the guests they invited
-        - Security sees all guests
-        - Others see none
-        """
         user = self.request.user
-
+        qs = Guest.objects.select_related("invited_by")
         if user.role == "employee":
-            employee_profile = EmployeeProfile.objects.get(user=user)
-            return Guest.objects.filter(invited_by=employee_profile)
+            qs = qs.filter(invited_by__user=user)
+        elif user.role not in ("admin", "security"):
+            return qs.none()
+        today = timezone.localdate()
+        scope = self.request.query_params.get("scope")
+        if scope == "today":
+            qs = qs.filter(visit_date=today, cancelled=False).order_by("full_name")
+        elif scope == "upcoming":
+            qs = qs.filter(visit_date__gte=today, cancelled=False).order_by("visit_date", "full_name")
+        elif scope == "past":
+            qs = qs.filter(visit_date__lt=today)
+        if q := self.request.query_params.get("q", "").strip():
+            qs = qs.filter(Q(full_name__icontains=q) | Q(company__icontains=q) | Q(token__iexact=q)
+                           | Q(invited_by__full_name__icontains=q))
+        return qs
 
-        elif user.role == "security":
-            return Guest.objects.all()
+    def list(self, request, *args, **kwargs):
+        guests = mark_on_site(self.get_queryset()[:300])
+        return Response(self.get_serializer(guests, many=True).data)
 
-        else:
-            return Guest.objects.none()
+    def create(self, request, *args, **kwargs):
+        if request.user.role != "employee":
+            return Response({"detail": "Only employees can invite guests."}, status=403)
+        s = self.get_serializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        guest = s.save(invited_by=EmployeeProfile.objects.get(user=request.user))
+        delivery = notify_guest(guest)
+        return Response({**self.get_serializer(guest).data, "delivery": delivery}, status=status.HTTP_201_CREATED)
 
-    @action(detail=False, methods=["post"], url_path="scan-qr")
-    def scan_qr(self, request):
-        """
-        POST endpoint to scan guest QR code by token.
-        Returns guest details if token is valid.
-        """
-        token = request.data.get("token")
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        guest = self.get_object()
+        if request.user.role not in ("employee", "admin"):
+            return Response({"detail": "Not allowed."}, status=403)
+        if guest.is_verified:
+            return Response({"detail": "This guest has already arrived."}, status=400)
+        guest.cancelled = True
+        guest.save(update_fields=["cancelled"])
+        return Response(self.get_serializer(guest).data)
 
-        if not token:
-            return Response(
-                {"detail": "token is required."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        try:
-            guest = Guest.objects.get(token=token)
-            return Response(guest.get_full_info())  # Custom method on model
-        except Guest.DoesNotExist:
-            return Response(
-                {"detail": "Guest not found."},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
-
-# for Administrator
-class AdminGuestsAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsAdmin]
-
-    def get(self, request):
-        guests = Guest.objects.all()
-        data = []
-        for g in guests:
-            data.append(
-                {
-                    "id": g.id,
-                    "full_name": g.full_name,
-                    "phone": g.phone,
-                    "purpose": g.purpose,
-                    "invited_by_name": (
-                        getattr(g.invited_by, "full_name", None)
-                        if g.invited_by
-                        else None
-                    ),
-                    "visit_date": g.visit_date,
-                    "is_verified": g.is_verified,
-                }
-            )
-        return Response(data)
+    @action(detail=True, methods=["post"])
+    def resend(self, request, pk=None):
+        guest = self.get_object()
+        if guest.cancelled or guest.visit_date < timezone.localdate():
+            return Response({"detail": "This pass is no longer valid."}, status=400)
+        return Response({"delivery": notify_guest(guest)})
 
 
-class SecurityGuestsAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsSecurity]
+class PassThrottle(AnonRateThrottle):
+    rate = "60/min"
 
-    def get(self, request):
-        guests = Guest.objects.all()
-        data = []
-        for g in guests:
-            data.append(
-                {
-                    "id": g.id,
-                    "full_name": g.full_name,
-                    "phone": g.phone,
-                    "purpose": g.purpose,
-                    "invited_by_name": (
-                        getattr(g.invited_by, "full_name", None)
-                        if g.invited_by
-                        else None
-                    ),
-                    "visit_date": g.visit_date,
-                    "is_verified": g.is_verified,
-                }
-            )
-        return Response(data)
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+@throttle_classes([PassThrottle])
+def public_pass(request, token):
+    """The guest's own pass page. Anyone with the link can view it, so no contact details are included."""
+    guest = get_object_or_404(Guest.objects.select_related("invited_by"), token=token.upper())
+    return Response(PublicPassSerializer(guest).data)

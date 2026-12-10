@@ -1,196 +1,236 @@
-from asyncio.log import logger
-from datetime import datetime
-import logging
-from smtplib import SMTPException
+import hmac
+import secrets
+import string
+from datetime import timedelta
 
-# Django and DRF imports
-from rest_framework import viewsets, generics  # View classes for API endpoints # type: ignore
-from rest_framework.response import Response  # Used to return API responses # type: ignore
-from rest_framework.decorators import api_view, permission_classes  # For function-based views # type: ignore
-from rest_framework.permissions import IsAuthenticated  # Ensures only authenticated users can access # type: ignore
-from rest_framework.views import APIView  # Base class for API views # type: ignore
-from rest_framework_simplejwt.views import TokenObtainPairView  # For JWT auth # type: ignore
+from django.conf import settings
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.management import call_command
+from django.db.models import Count
+from django.db.models.functions import TruncDate
+from django.utils import timezone
+from rest_framework import mixins, serializers, status, viewsets
+from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.views import APIView
+from rest_framework_simplejwt.views import TokenObtainPairView
 
-from drf_spectacular.utils import extend_schema # type: ignore
-
-from django.contrib.auth import get_user_model  # Access the custom User model
-from django.core.exceptions import ValidationError  # Raise validation errors
-from django.core.mail import BadHeaderError, EmailMessage  # Email utilities
-from django.conf import settings  # Access Django settings
-from django.template.loader import render_to_string  # Render email templates
-from django.utils.html import strip_tags  # Strip HTML from email for plain-text fallback
-
-# Import serializers
-from .serializers import CustomTokenObtainPairSerializer
-from employee.serializers import RegisterEmployeeSerializer
-
-# Import custom permissions and models
-from .permissions import IsAdmin, IsSecurity
-from message.models import Message
-from guest.models import Guest
-from employee.models import EmployeeProfile
-from device.models import Device
 from access_log.models import AccessLog
+from device.models import Device
+from employee.models import EmployeeProfile
+from guest.models import Guest
+from message.models import Message
+from utils.notify import send_email
 
-# Setup logger for this module
-logger = logging.getLogger(__name__)
+from .models import User
+from .permissions import IsAdmin
+from .serializers import (ChangePasswordSerializer, LoginSerializer, ResetPasswordSerializer, StaffSerializer,
+                          user_summary)
 
-# Get the User model
-User = get_user_model()
-
-# ================================
-# JWT AUTHENTICATION
-# ================================
-
-class CustomTokenObtainPairView(TokenObtainPairView):
-    """
-    Custom token endpoint to include additional fields like role.
-    """
-    serializer_class = CustomTokenObtainPairSerializer
+OTP_TTL = timedelta(minutes=10)
+OTP_MAX_ATTEMPTS = 5
 
 
-# ================================
-# EMPLOYEE ACCOUNT CREATION (ADMIN)
-# ================================
-
-class CreateEmployeeUserView(generics.CreateAPIView):
-    """
-    API endpoint for admin to register a new employee user.
-    Sends a welcome email after creation.
-    """
-    queryset = User.objects.all()
-    serializer_class = RegisterEmployeeSerializer
-    permission_classes = [IsAuthenticated]  # Optionally add IsAdmin for stricter access
-
-    def perform_create(self, serializer):
-        # Save new user with default password
-        user = serializer.save(password="Welcome$")
-
-        try:
-            logo_url = settings.APP_LOGO_URL
-            html_message = render_to_string("welcome_email.html", {
-                "username": user.username,
-                "app_name": "NETCO Visitor Management System",
-                "logo_url": logo_url,
-                "default_password": "Welcome$",
-            })
-            plain_message = strip_tags(html_message)
-
-            email = EmailMessage(
-                subject="Welcome to NETCO Visitor Management System",
-                body=html_message,
-                from_email=f'"NETCO Visitor Management System" <{settings.DEFAULT_FROM_EMAIL}>',
-                to=[user.email],
-            )
-            email.content_subtype = "html"  # Send as HTML email
-            email.send(fail_silently=False)
-
-        except BadHeaderError:
-            raise ValidationError({"detail": "Invalid header found while sending email."})
-        except SMTPException as e:
-            raise ValidationError({"detail": f"SMTP error occurred: {str(e)}"})
-        except Exception as e:
-            raise ValidationError({"detail": f"Unexpected error sending email: {str(e)}"})
-
-    def get_queryset(self):
-        # Return only employee users
-        return User.objects.filter(role="employee")
+def temporary_password() -> str:
+    """Readable but strong: e.g. Kite-7342-Moss."""
+    words = ["Kite", "Moss", "Reef", "Pine", "Dune", "Fern", "Opal", "Tide", "Lark", "Sage", "Wren", "Cove"]
+    return f"{secrets.choice(words)}-{''.join(secrets.choice(string.digits) for _ in range(4))}-{secrets.choice(words)}"
 
 
-# ================================
-# ADMIN DASHBOARD OVERVIEW
-# ================================
+class LoginView(TokenObtainPairView):
+    """Sign in with username and password. Returns JWT tokens and the user's role."""
 
-class AdminOverviewAPIView(APIView):
-    """
-    Returns total counts of all major models for dashboard stats.
-    """
-    permission_classes = [IsAuthenticated, IsAdmin]
+    serializer_class = LoginSerializer
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "auth"
 
-    def get(self, request):
-        return Response({
-            "users": User.objects.count(),
-            "employees": EmployeeProfile.objects.count(),
-            "devices": Device.objects.count(),
-            "guests": Guest.objects.count(),
-            "messages": Message.objects.count(),
-            "access_logs": AccessLog.objects.count(),
-        })
-
-
-# ================================
-# ADMIN: LIST USERS TABLE
-# ================================
-
-class AdminUsersAPIView(APIView):
-    """
-    Returns a list of all users (id, username, email, role, active status).
-    """
-    permission_classes = [IsAuthenticated, IsAdmin]
-
-    def get(self, request):
-        users = User.objects.all().values("id", "username", "email", "role", "is_active")
-        return Response(list(users))
-
-
-# ================================
-# CURRENTLY LOGGED IN USER
-# ================================
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
-def user_me(request):
-    """
-    Returns details of the currently authenticated user.
-    """
-    user = request.user
-    return Response({
-        "id": user.id,
-        "username": user.username,
-        "email": user.email,
-        "role": getattr(user, "role", None),
-    })
+def me(request):
+    return Response(user_summary(request.user))
 
 
-# ================================
-# SECURITY DASHBOARD OVERVIEW
-# ================================
+@api_view(["POST"])
+def change_password(request):
+    if request.user.is_demo:
+        return Response({"detail": "Demo accounts can't change their password."}, status=403)
+    s = ChangePasswordSerializer(data=request.data, context={"request": request})
+    s.is_valid(raise_exception=True)
+    request.user.set_password(s.validated_data["new_password"])
+    request.user.must_change_password = False
+    request.user.save(update_fields=["password", "must_change_password"])
+    return Response({"detail": "Password changed.", "user": user_summary(request.user)})
 
-class SecurityDashboardAPIView(APIView):
-    """
-    Returns summary statistics for the security dashboard.
-    """
-    permission_classes = [IsAuthenticated, IsSecurity]
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([ScopedRateThrottle])
+def forgot_password(request):
+    """Email a 6-digit reset code. The response is the same whether or not the email exists."""
+    email = str(request.data.get("email", "")).strip()
+    user = User.objects.filter(email__iexact=email, is_active=True, is_demo=False).first() if email else None
+    if user:
+        user.reset_otp = "".join(secrets.choice(string.digits) for _ in range(6))
+        user.reset_otp_expires = timezone.now() + OTP_TTL
+        user.reset_otp_attempts = 0
+        user.save(update_fields=["reset_otp", "reset_otp_expires", "reset_otp_attempts"])
+        send_email(user.email, "Your password reset code", "reset_email.html", {"otp": user.reset_otp})
+    return Response({"detail": "If that email belongs to an account, a reset code is on its way."})
+
+
+forgot_password.cls.throttle_scope = "otp"
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([ScopedRateThrottle])
+def reset_password(request):
+    s = ResetPasswordSerializer(data=request.data)
+    s.is_valid(raise_exception=True)
+    invalid = Response({"detail": "That code is invalid or has expired."}, status=400)
+    user = User.objects.filter(email__iexact=s.validated_data["email"], is_active=True).first()
+    if not user or not user.reset_otp or not user.reset_otp_expires or user.reset_otp_expires < timezone.now():
+        return invalid
+    if user.reset_otp_attempts >= OTP_MAX_ATTEMPTS:
+        return Response({"detail": "Too many attempts. Request a new code."}, status=429)
+    if not hmac.compare_digest(user.reset_otp, s.validated_data["otp"]):
+        user.reset_otp_attempts += 1
+        user.save(update_fields=["reset_otp_attempts"])
+        return invalid
+    try:
+        validate_password(s.validated_data["new_password"], user=user)
+    except DjangoValidationError as e:
+        return Response({"new_password": e.messages}, status=400)
+    user.set_password(s.validated_data["new_password"])
+    user.reset_otp, user.reset_otp_expires, user.reset_otp_attempts = "", None, 0
+    user.must_change_password = False
+    user.save()
+    return Response({"detail": "Password reset. You can sign in now."})
+
+
+reset_password.cls.throttle_scope = "otp"
+
+
+class StaffViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.CreateModelMixin,
+                   mixins.UpdateModelMixin, viewsets.GenericViewSet):
+    """Admin: create and manage admin, employee and security accounts."""
+
+    serializer_class = StaffSerializer
+    permission_classes = [IsAdmin]
+
+    def get_queryset(self):
+        qs = User.objects.select_related("employeeprofile").order_by("role", "first_name", "username")
+        role = self.request.query_params.get("role")
+        return qs.filter(role=role) if role else qs
+
+    def create(self, request, *args, **kwargs):
+        s = self.get_serializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        password = temporary_password()
+        user = s.save(password=password)
+        emailed = send_email(user.email, f"Your {settings.APP_NAME} account", "welcome_email.html", {
+            "name": user.display_name, "username": user.username, "password": password,
+            "login_url": f"{settings.FRONTEND_URL}/login"})
+        # The temporary password is returned once so the admin can hand it over if email isn't set up.
+        return Response({**self.get_serializer(user).data, "temporary_password": password, "emailed": emailed},
+                        status=status.HTTP_201_CREATED)
+
+    def perform_update(self, serializer):
+        if serializer.instance.is_demo:
+            raise serializers.ValidationError({"detail": "Demo accounts can't be edited."})
+        if "role" in serializer.validated_data and serializer.validated_data["role"] != serializer.instance.role:
+            raise serializers.ValidationError({"role": "An account's role can't be changed. Create a new account instead."})
+        serializer.save()
+
+    def _guard(self, user):
+        if user.is_demo:
+            return Response({"detail": "Demo accounts can't be changed."}, status=403)
+        if user == self.request.user:
+            return Response({"detail": "You can't do that to your own account."}, status=403)
+        return None
+
+    @action(detail=True, methods=["post"])
+    def deactivate(self, request, pk=None):
+        user = self.get_object()
+        if blocked := self._guard(user):
+            return blocked
+        user.is_active = False
+        user.save(update_fields=["is_active"])
+        return Response(self.get_serializer(user).data)
+
+    @action(detail=True, methods=["post"])
+    def activate(self, request, pk=None):
+        user = self.get_object()
+        user.is_active = True
+        user.save(update_fields=["is_active"])
+        return Response(self.get_serializer(user).data)
+
+    @action(detail=True, methods=["post"], url_path="reset-password")
+    def reset_password(self, request, pk=None):
+        user = self.get_object()
+        if blocked := self._guard(user):
+            return blocked
+        password = temporary_password()
+        user.set_password(password)
+        user.must_change_password = True
+        user.save(update_fields=["password", "must_change_password"])
+        return Response({"temporary_password": password})
+
+
+class AdminOverviewView(APIView):
+    """Admin dashboard: totals, today's activity and the last 14 days of gate traffic."""
+
+    permission_classes = [IsAdmin]
 
     def get(self, request):
-        today = datetime.now().date()
-
-        device_count = Device.objects.count()
-        verified_device_count = Device.objects.filter(is_verified=True).count()
-        guest_count = Guest.objects.count()
-        guests_today = Guest.objects.filter(visit_date=today).count()
-        expected_guests_today = Guest.objects.filter(visit_date=today, token_expiry__gte=datetime.now()).count()
-        access_logs_today = AccessLog.objects.filter(time_in__date=today).count()
-
+        today = timezone.localdate()
+        start = today - timedelta(days=13)
+        daily = (AccessLog.objects.filter(time_in__date__gte=start)
+                 .annotate(day=TruncDate("time_in", tzinfo=timezone.get_current_timezone()))
+                 .values("day", "person_type").annotate(n=Count("id")))
+        series = {start + timedelta(days=i): {"employee": 0, "guest": 0} for i in range(14)}
+        for row in daily:
+            if row["day"] in series:
+                series[row["day"]][row["person_type"]] = row["n"]
         return Response({
-            "device_count": device_count,
-            "verified_device_count": verified_device_count,
-            "guest_count": guest_count,
-            "guests_today": guests_today,
-            "expected_guests_today": expected_guests_today,
-            "access_logs_today": access_logs_today,
+            "totals": {
+                "employees": EmployeeProfile.objects.count(),
+                "security": User.objects.filter(role="security", is_active=True).count(),
+                "guests": Guest.objects.count(),
+                "devices": Device.objects.count(),
+                "messages": Message.objects.count(),
+            },
+            "today": {
+                "expected_guests": Guest.objects.filter(visit_date=today, cancelled=False).count(),
+                "checked_in_guests": Guest.objects.filter(visit_date=today, is_verified=True).count(),
+                "on_site": AccessLog.objects.filter(status="in").count(),
+                "scans": AccessLog.objects.filter(time_in__date=today).count()
+                + AccessLog.objects.filter(time_out__date=today).count(),
+            },
+            "daily": [{"date": d.isoformat(), **v} for d, v in series.items()],
+            "departments": list(EmployeeProfile.objects.values("department").annotate(n=Count("id")).order_by("-n")),
         })
 
 
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def health(request):
+    return Response({"status": "ok", "demo": settings.DEMO_MODE})
 
 
-
-class MyCustomView(APIView):
-    @extend_schema(
-        summary="Custom View Summary",
-        description="A detailed description of what this endpoint does.",
-        responses={200: str},
-    )
-    def get(self, request):
-        """Returns a simple greeting"""
-        return Response("Hello, world!")
+@api_view(["GET", "POST"])
+@permission_classes([AllowAny])
+def reset_demo(request):
+    """Apply migrations and restore the demo data. Called daily by Vercel Cron with the CRON_SECRET."""
+    expected = settings.CRON_SECRET
+    given = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+    if not expected or not hmac.compare_digest(given, expected):
+        return Response({"detail": "Not allowed."}, status=403)
+    call_command("migrate", interactive=False, verbosity=0)
+    if settings.DEMO_MODE:
+        call_command("seed_demo", reset=True, verbosity=0)
+    return Response({"status": "ok", "users": User.objects.count(), "guests": Guest.objects.count()})

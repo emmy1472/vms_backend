@@ -1,100 +1,55 @@
+import secrets
+import string
+from datetime import datetime, time
+
 from django.db import models
-from employee.models import EmployeeProfile
-from django.contrib.auth.models import AbstractUser
-from django.contrib.contenttypes.fields import GenericForeignKey
-from django.contrib.contenttypes.models import ContentType
-import qrcode
-from io import BytesIO
-from vms_app.generate import generate_short_token
 from django.utils import timezone
-import cloudinary.uploader  # For uploading QR code images to Cloudinary # type: ignore
-from datetime import timedelta
 
-# Model to represent invited guests for employee visitations
+from employee.models import EmployeeProfile
+
+TOKEN_ALPHABET = string.ascii_uppercase.replace("O", "").replace("I", "") + "23456789"  # no 0/O/1/I confusion
+
+
+def generate_token(length: int = 8) -> str:
+    return "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(length))
+
+
 class Guest(models.Model):
+    """A visitor invited by an employee. Their pass (token + QR) is valid only on the visit date."""
+
     full_name = models.CharField(max_length=100)
-    email = models.EmailField(blank=True, null=True)
-    phone = models.CharField(max_length=15)
-    purpose = models.TextField()  # Reason for the visit
-
-    # The employee who invited the guest
-    invited_by = models.ForeignKey(EmployeeProfile, on_delete=models.CASCADE)
-
-    # Unique token assigned to each guest (used for QR and security verification)
-    token = models.CharField(
-        max_length=10,
-        unique=True,
-        editable=False,
-        default=generate_short_token  # Automatically generates short unique token
-    )
-
-    # URL to the QR code image stored in Cloudinary
-    token_qr_code = models.URLField(blank=True)
-
-    # When the guest token will expire (default is 24 hours from creation)
-    token_expiry = models.DateTimeField(default=timezone.now() + timedelta(hours=24))
-
-    # Has the guest been verified at the gate?
-    is_verified = models.BooleanField(default=False)
-
-    # Scheduled date of the visit
+    email = models.EmailField(blank=True)
+    phone = models.CharField(max_length=20, blank=True)
+    company = models.CharField(max_length=100, blank=True)
+    purpose = models.CharField(max_length=255)
+    invited_by = models.ForeignKey(EmployeeProfile, on_delete=models.CASCADE, related_name="guests")
+    token = models.CharField(max_length=10, unique=True, editable=False, default=generate_token)
     visit_date = models.DateField()
-
-    # Record creation timestamp
+    is_verified = models.BooleanField(default=False, help_text="Set on first check-in at the gate")
+    cancelled = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
-    def save(self, *args, **kwargs):
-        # Auto-generate QR code only if it's not already set
-        if not self.token_qr_code:
-            qr = qrcode.make(str(self.token))
-            buffer = BytesIO()
-            qr.save(buffer)
-            buffer.seek(0)
-
-            # Upload QR image to Cloudinary
-            result = cloudinary.uploader.upload(
-                buffer,
-                resource_type="image",
-                public_id=f"qr_codes/{self.token}_qr",
-                overwrite=True,
-                folder="qr_codes"
-            )
-
-            self.token_qr_code = result['secure_url']
-
-        super().save(*args, **kwargs)
+    class Meta:
+        ordering = ["-visit_date", "-created_at"]
 
     def __str__(self):
         return self.full_name
 
-    def is_token_expired(self):
-        """
-        Checks if the guest token is expired.
-        Tokens are valid only on the scheduled `visit_date`.
-        """
-        now = timezone.now().date()
-        return now > self.visit_date
+    @property
+    def valid_from(self) -> datetime:
+        return timezone.make_aware(datetime.combine(self.visit_date, time.min))
 
-    def get_full_info(self):
-        """
-        Returns detailed info about the guest in dictionary format.
-        Useful for API responses.
-        """
-        return {
-            "id": self.id,
-            "full_name": self.full_name,
-            "email": self.email,
-            "phone": self.phone,
-            "purpose": self.purpose,
-            "invited_by": {
-                "id": self.invited_by.id,
-                "full_name": self.invited_by.full_name,
-                "staff_id": self.invited_by.staff_id,
-            } if self.invited_by else None,
-            "token": self.token,
-            "token_qr_code_url": self.token_qr_code if self.token_qr_code else None,
-            "is_verified": self.is_verified,
-            "visit_date": self.visit_date,
-            "created_at": self.created_at,
-            "token_expired": self.is_token_expired(),
-        }
+    @property
+    def valid_until(self) -> datetime:
+        return timezone.make_aware(datetime.combine(self.visit_date, time.max))
+
+    def pass_problem(self, now: datetime | None = None) -> str | None:
+        """Why this pass can't be used right now, or None if it's valid."""
+        now = now or timezone.now()
+        if self.cancelled:
+            return "This invitation was cancelled."
+        if now < self.valid_from:
+            return f"This pass is for {self.visit_date:%a %d %b %Y}. It isn't valid yet."
+        if now > self.valid_until:
+            return f"This pass expired at the end of {self.visit_date:%a %d %b %Y}."
+        return None

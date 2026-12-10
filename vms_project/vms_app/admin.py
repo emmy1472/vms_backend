@@ -1,39 +1,13 @@
 from django.contrib import admin
-
-# Register your models here.
-from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
+
 from .models import User
-from .forms import CustomUserCreationForm
 
 
-
-
-# Extend the default UserAdmin to show custom fields
+@admin.register(User)
 class UserAdmin(BaseUserAdmin):
-    add_form = CustomUserCreationForm
-
-    fieldsets = BaseUserAdmin.fieldsets + (
-        (None, {'fields': ('role', 'must_change_password')}),
-    )
-
-    add_fieldsets = (
-        (None, {
-            'classes': ('wide',),
-            'fields': ('username', 'email', 'role', 'must_change_password'),  # Removed password1 and password2
-        }),
-    )
-
-    list_display = ['username', 'email', 'role', 'is_active', 'is_staff', 'is_superuser', 'must_change_password']
-    list_filter = ['role', 'is_active']
-    search_fields = ['username', 'email']
-
-    
-
-
-# Register User using the custom admin
-admin.site.register(User, UserAdmin)
-
-
-
-
+    fieldsets = BaseUserAdmin.fieldsets + (("VMS", {"fields": ("role", "must_change_password", "is_demo")}),)
+    add_fieldsets = BaseUserAdmin.add_fieldsets + (("VMS", {"fields": ("email", "role")}),)
+    list_display = ["username", "email", "role", "is_active", "must_change_password", "is_demo"]
+    list_filter = ["role", "is_active", "is_demo"]
+    search_fields = ["username", "email"]

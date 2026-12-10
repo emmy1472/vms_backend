@@ -1,35 +1,23 @@
-from rest_framework import serializers  # Import Django REST Framework's serializer utilities # type: ignore
-from .models import AccessLog  # Import the AccessLog model
+from rest_framework import serializers
+
+from .models import AccessLog
 
 
-# Serializer for AccessLog model
 class AccessLogSerializer(serializers.ModelSerializer):
-    # Custom field to dynamically return the person's name based on their type
-    person_name = serializers.SerializerMethodField()
+    device_name = serializers.CharField(source="device.device_name", default=None, read_only=True)
+    device_serial = serializers.CharField(source="device.serial_number", default=None, read_only=True)
+    scanned_by_name = serializers.SerializerMethodField()
+    duration_minutes = serializers.SerializerMethodField()
 
     class Meta:
-        model = AccessLog  # This serializer is for the AccessLog model
-        # Fields to include in the serialized output
-        fields = [
-            'id',
-            'person_type',    # 'employee' or 'guest'
-            'person_id',      # The ID of the related employee/guest
-            'person_name',    # Computed name of the person
-            'device',         # Serial number or reference to the device used
-            'scanned_by',     # User who performed the scan
-            'time_in',        # Timestamp of entry
-            'time_out',       # Timestamp of exit
-            'status'          # 'in' or 'out'
-        ]
+        model = AccessLog
+        fields = ["id", "person_type", "person_id", "person_name", "status", "time_in", "time_out",
+                  "duration_minutes", "device_name", "device_serial", "scanned_by_name"]
 
-    # Method to compute and return the person's full name
-    def get_person_name(self, obj):
-        if obj.person_type == "guest" and obj.person and hasattr(obj.person, "guest"):
-            return obj.person.guest.full_name  # Return guest's full name
-        elif obj.person_type == "employee" and obj.person and hasattr(obj.person, "employeeprofile"):
-            return obj.person.employeeprofile.full_name  # Return employee's full name
-        return "Unknown"  # Fallback if not found
+    def get_scanned_by_name(self, obj):
+        return obj.scanned_by.display_name if obj.scanned_by else None
 
-    # Optional: Custom logic for device name display (currently unused)
-    # def get_device(self, obj):
-    #     return str(obj.device.serial_number) if obj.device else "No Device"
+    def get_duration_minutes(self, obj):
+        if obj.time_out:
+            return round((obj.time_out - obj.time_in).total_seconds() / 60)
+        return None

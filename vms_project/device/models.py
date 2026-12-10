@@ -1,46 +1,34 @@
+from django.conf import settings
 from django.db import models
+
 from employee.models import EmployeeProfile
 from guest.models import Guest
 
-# Model to store registered devices for both employees and guests
+
 class Device(models.Model):
-    # ForeignKey to the employee who owns the device (optional)
-    owner_employee = models.ForeignKey(EmployeeProfile, on_delete=models.CASCADE, null=True, blank=True)
+    """A laptop or other equipment registered to an employee or guest; its QR code encodes the serial number."""
 
-    # ForeignKey to the guest who owns the device (optional)
-    owner_guest = models.ForeignKey(Guest, on_delete=models.CASCADE, null=True, blank=True)
-
-    # Name of the device (e.g., "iPhone 12")
+    owner_employee = models.ForeignKey(EmployeeProfile, on_delete=models.CASCADE, null=True, blank=True, related_name="devices")
+    owner_guest = models.ForeignKey(Guest, on_delete=models.CASCADE, null=True, blank=True, related_name="devices")
     device_name = models.CharField(max_length=100)
-
-    # Unique serial number of the device
     serial_number = models.CharField(max_length=100, unique=True)
-
-    # URL to the QR code representing this device (can be empty until generated)
-    qr_code = models.URLField(blank=True)
-
-    # Timestamp of when the device was registered
+    is_verified = models.BooleanField(default=False)
+    registered_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
     date_registered = models.DateTimeField(auto_now_add=True)
 
-    # Flag to indicate if the device has been verified by security/admin
-    is_verified = models.BooleanField(default=False)
+    class Meta:
+        ordering = ["-date_registered"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(owner_employee__isnull=False, owner_guest__isnull=True)
+                | models.Q(owner_employee__isnull=True, owner_guest__isnull=False),
+                name="device_has_exactly_one_owner",
+            )
+        ]
 
     def __str__(self):
-        # String representation for debugging/admin display
-        return self.device_name
+        return f"{self.device_name} ({self.serial_number})"
 
-    def get_full_info(self):
-        """
-        Returns a dictionary containing detailed info about the device,
-        including owner details, QR code URL, and verification status.
-        """
-        return {
-            "id": self.id,
-            "owner_employee": self.owner_employee.get_full_info() if self.owner_employee else None,
-            "owner_guest": self.owner_guest.get_full_info() if self.owner_guest else None,
-            "device_name": self.device_name,
-            "serial_number": self.serial_number,
-            "qr_code_url": self.qr_code if self.qr_code else None,
-            "date_registered": self.date_registered,
-            "is_verified": self.is_verified,
-        }
+    @property
+    def owner_name(self) -> str:
+        return str(self.owner_employee or self.owner_guest)

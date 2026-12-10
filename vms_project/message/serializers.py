@@ -1,11 +1,11 @@
-from rest_framework import serializers # type: ignore
+from rest_framework import serializers
+
 from .models import Message
 
 
 class MessageSerializer(serializers.ModelSerializer):
-    sender_username = serializers.CharField(source="sender.username", read_only=True)
+    sender_name = serializers.CharField(source="sender.display_name", read_only=True)
 
     class Meta:
         model = Message
-        fields = ["id", "sender", "sender_username", "content", "created_at"]
-        read_only_fields = ["id", "sender", "sender_username", "created_at"]
+        fields = ["id", "subject", "content", "created_at", "sender_name"]

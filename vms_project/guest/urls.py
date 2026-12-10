@@ -1,12 +1,12 @@
-from django.urls import path, include
-from rest_framework.routers import DefaultRouter # type: ignore
-from .views import AdminGuestsAPIView, GuestViewSet, SecurityGuestsAPIView
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
+
+from . import views
 
 router = DefaultRouter()
-router.register(r"guests", GuestViewSet, basename="guest")
+router.register("guests", views.GuestViewSet, basename="guest")
 
 urlpatterns = [
     path("", include(router.urls)),
-    path('admin/guests/', AdminGuestsAPIView.as_view(), name='admin-guests'),
-    path('security/guests/', SecurityGuestsAPIView.as_view(), name='security-guests')
+    path("passes/<str:token>/", views.public_pass, name="public-pass"),
 ]

@@ -1,82 +1,93 @@
-# Visitor Management System: Backend API
+# NETCO Visitor Management System
 
-**A QR-code based visitor, employee and device access-control system for organisations.** Employees invite guests, guests receive a time-limited QR pass by email or SMS, and security staff scan passes at the gate to log every entry and exit.
+**Guests are invited ahead of time, get a QR pass, and are scanned in and out at the gate, so security always knows who is on site.**
 
-![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
+[![CI](https://github.com/emmy1472/vms_backend/actions/workflows/ci.yml/badge.svg)](https://github.com/emmy1472/vms_backend/actions/workflows/ci.yml)
 ![Django](https://img.shields.io/badge/Django-5.2-092E20?logo=django&logoColor=white)
-![DRF](https://img.shields.io/badge/Django%20REST%20Framework-A30000)
+![React](https://img.shields.io/badge/React-19-149ECA?logo=react&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white)
-![OpenAPI](https://img.shields.io/badge/OpenAPI-Swagger-85EA2D?logo=swagger&logoColor=black)
 
-> Originally built with **Team techPeeps** ([team repo](https://github.com/ElectroNath/vms)). This repository contains my backend implementation and the later production work: settings split, SendGrid email, Cloudinary media, Gunicorn and WhiteNoise.
+**Live demo:** https://netco-vms.vercel.app · **API docs:** https://netco-vms-api.vercel.app/api/docs/
 
-## Features
+On the sign-in page, pick **Admin**, **Employee** or **Security** to explore with a shared demo account. Demo data resets every day.
 
-- **Role-based access** for Admin, Employee and Security, each with scoped endpoints
-- **Guest invitations:** employees invite visitors, and the system generates a unique token and QR code that expires after 24 hours
-- **Notifications:** passes are delivered by email (SendGrid) and SMS (Twilio)
-- **QR scanning at the gate:** security scans guest, employee ID or device QR codes, and the token is validated in real time
-- **Access logs:** time-in and time-out records for guests and employees, with the scanning officer recorded
-- **Device registration:** laptops and equipment are linked to an owner and verified on entry and exit
-- **Employee onboarding:** staff IDs, QR ID cards and a forced password change on first login
-- **Internal messaging** between staff and admins
-- **Auto-generated API docs** with drf-spectacular (Swagger UI and ReDoc)
+> Originally built for NETCO with **Team techPeeps** ([team repo](https://github.com/ElectroNath/vms)). This repository holds my backend, plus the later work to finish and deploy it: a rewritten API, a new React frontend, tests and CI.
 
-## Tech stack
+![Admin overview](docs/overview.jpg)
 
-Django 5 · Django REST Framework · SimpleJWT · PostgreSQL (with `dj-database-url`) · qrcode · Cloudinary · SendGrid · Twilio · drf-spectacular · Gunicorn · WhiteNoise
+## How it works
 
-## Key endpoints
-
-| Area | Endpoints |
+| Role | What they do |
 |---|---|
-| Guests | `/api/guests/` (CRUD) · `POST /api/guests/scan-qr/` · `/api/admin/guests/` · `/api/security/guests/` |
-| Employees | `/api/employees/` · `/api/employee-profiles/me/` · `POST /api/employee-profiles/change_password/` · `POST /api/employee-profiles/scan-qr/` |
-| Devices | `/api/devices/` · `/api/security/devices/` · `POST /api/devices/scan-qr/` |
-| Access logs | `/api/access-logs/` · `POST /api/security/scan/` · `POST /api/security/validate-token/` |
-| Messages | `/api/messages/` · `/api/admin/messages/` |
-| Docs | `/api/docs/swagger/` · `/api/docs/redoc/` · `/api/schema/` |
+| **Employee** | Invites a guest for a date. The guest gets a pass link with a QR code and an 8-character access code (by email or SMS when configured). Registers their own laptops, sees their attendance, and shows a QR staff ID at the gate. |
+| **Security** | Scans passes, staff IDs and device tags with the device camera, or types a code. The gate screen says clearly whether to admit, then checks the person in or out. Sees today's expected guests and everyone inside. |
+| **Admin** | Creates staff accounts (with one-time temporary passwords), sees live and 14-day gate activity, browses guests, devices and access logs, and posts announcements to all staff. |
 
-## Getting started
+A guest pass is valid **only on the visit date**, can be cancelled by the host, and can't be used to enter twice without leaving. Check-out closes the same access-log entry, so every visit has a time in, a time out and a duration.
+
+## What changed from the original
+
+- **Gate logic fixed:** check-out used to create a second log instead of closing the visit; scanning with a device crashed (a serial number was written to a foreign key). One `gate/lookup` and `gate/check` flow now handles guests, staff and devices.
+- **Pass expiry fixed:** the 24-hour expiry was computed once at server start, so passes could be born expired. Passes now follow the visit date.
+- **Security:** any signed-in user could create accounts; every account shared the same default password; the reset code leaked in the login token and response and never expired. Now staff creation is admin-only, temporary passwords are random, reset codes expire after 10 minutes, lock after 5 tries, and responses don't reveal whether an email exists. Login and reset endpoints are rate-limited.
+- **Production settings** were chosen from the current *git branch*, so a deploy without git ran with `DEBUG=True` on SQLite. Settings now come from `DJANGO_ENV`.
+- **No hard dependency on Cloudinary, SendGrid or Twilio:** QR codes are rendered in the browser; email and SMS send only when keys are set and never block an invite.
+- **New frontend** (React 19 + TypeScript) replacing the unfinished one, which called endpoints that didn't exist.
+- **19 API tests** and GitHub Actions CI for the API and the web app.
+
+## Tech
+
+**API:** Django 5.2 · Django REST Framework · SimpleJWT · PostgreSQL · drf-spectacular (OpenAPI) · WhiteNoise · qrcode
+**Web:** React 19 · TypeScript · Vite · React Router 7 · qr-scanner (camera) · qrcode.react
+**Hosting:** Vercel (API as a Python function, web app as static) · Supabase Postgres · Vercel Cron for the daily demo reset
+
+## API
+
+Interactive docs at `/api/docs/`. The main routes:
+
+| Area | Routes |
+|---|---|
+| Auth | `POST auth/login/` · `auth/refresh/` · `auth/me/` · `auth/change-password/` · `auth/forgot-password/` · `auth/reset-password/` |
+| Admin | `admin/overview/` · `admin/staff/` (+ `deactivate/`, `activate/`, `reset-password/`) |
+| Guests | `guests/` (`?scope=today\|upcoming\|past`, `?q=`) · `guests/{id}/cancel/` · `guests/{id}/resend/` · public `passes/{token}/` |
+| Gate | `gate/lookup/` · `gate/check/` · `gate/today/` · `access-logs/` |
+| Devices | `devices/` · `devices/{id}/verify/` |
+| Employee | `employee/dashboard/` · `employee/attendance/` · `employees/directory/` |
+| Announcements | `messages/` |
+
+QR codes carry a typed payload (`VMS:G:<guest code>`, `VMS:E:<staff id>`, `VMS:D:<serial>`); typed codes without a prefix also work.
+
+## Run it locally
 
 ```bash
-git clone https://github.com/emmy1472/vms_backend.git
-cd vms_backend/vms_project
-
-python -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
+# API (SQLite, emails printed to the console)
+cd vms_project
+python -m venv .venv && .venv/Scripts/activate      # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-```
-
-Create a `.env` file in `vms_project/`:
-
-```env
-SECRET_KEY=change-me
-DATABASE_URL=postgres://user:password@localhost:5432/vms   # optional, SQLite is used by default
-SENDGRID_API_KEY=
-TWILIO_ACCOUNT_SID=
-TWILIO_AUTH_TOKEN=
-CLOUDINARY_URL=
-```
-
-```bash
 python manage.py migrate
-python manage.py createsuperuser
+python manage.py seed_demo                          # demo accounts + a week of gate activity
 python manage.py runserver
+
+# Web app (proxies /api to :8000)
+cd frontend
+npm install
+npm run dev                                         # http://localhost:5173
 ```
 
-Then open http://localhost:8000/api/docs/swagger/ to explore the API.
+Run the tests with `python manage.py test tests`. Production environment variables are listed in [`vms_project/.env.example`](vms_project/.env.example).
 
-## Project structure
+## Layout
 
 ```
-vms_project/
-├── guest/         # Guest invitations, QR passes, token expiry
-├── employee/      # Employee profiles, ID QR codes, password policy
-├── device/        # Device registration and verification
-├── access_log/    # Entry/exit logs and security scanning
-├── message/       # Internal messaging
-├── vms_app/       # Users, roles and authentication
-├── utils/         # SendGrid email and Twilio SMS helpers
-└── vms_project/   # Settings (base / dev / prod), URLs, WSGI
+vms_project/      Django API (Vercel project root)
+  vms_app/        users, roles, auth, admin overview, demo seed command
+  employee/       staff profiles, dashboard, attendance
+  guest/          invitations and public passes
+  device/         device registration and verification
+  access_log/     gate lookup, check-in/out, logs
+  message/        announcements
+  utils/          optional email and SMS
+  tests/          API tests
+frontend/         React web app (Vercel project root)
 ```
