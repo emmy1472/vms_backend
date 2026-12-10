@@ -1,5 +1,5 @@
 {
-  "functions": { "app.py": { "maxDuration": 60 } },
-  "rewrites": [{ "source": "/(.*)", "destination": "/app.py" }],
+  "functions": { "api/index.py": { "maxDuration": 60, "includeFiles": "**/*.{py,html,png}" } },
+  "rewrites": [{ "source": "/(.*)", "destination": "/api/index.py" }],
   "crons": [{ "path": "/api/cron/reset-demo/", "schedule": "0 10 * * *" }]
 }
