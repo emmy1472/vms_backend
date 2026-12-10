@@ -1,5 +1,6 @@
 {
-  "buildCommand": "python3 manage.py migrate --noinput && python3 manage.py seed_demo",
+  "outputDirectory": "public",
+  "buildCommand": "python3 manage.py migrate --noinput && python3 manage.py seed_demo && mkdir -p public",
   "functions": { "api/index.py": { "maxDuration": 60, "includeFiles": "**/*.{py,html,png}" } },
   "rewrites": [{ "source": "/(.*)", "destination": "/api/index.py" }],
   "crons": [{ "path": "/api/cron/reset-demo/", "schedule": "0 10 * * *" }]
